@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#01060f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Jarvis</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { color-scheme: dark; --bg:#01060f; --panel:#071c33; --cyan:#4fd2ff; --white:#e8f6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100dvh; display:flex; flex-direction:column; gap:12px;
+    padding: calc(12px + env(safe-area-inset-top)) 16px calc(12px + env(safe-area-inset-bottom));
+    background:var(--bg); color:var(--white); font:16px/1.45 Bahnschrift, "Roboto Condensed", system-ui, sans-serif; }
+  button, input { font:inherit; color:var(--white); background:var(--panel); border:1px solid #1573b8; border-radius:8px; padding:12px; }
+  #orb { width:min(52vw,220px); aspect-ratio:1; margin:8px auto; border-radius:50%; flex:none;
+    border:10px double var(--cyan); box-shadow:0 0 36px #1d8fe0, inset 0 0 36px #1d8fe0; font-size:1.4rem; letter-spacing:.15em; }
+  #orb.busy { animation:pulse .9s infinite alternate; }
+  @keyframes pulse { to { transform:scale(1.07); } }
+  @media (prefers-reduced-motion: reduce) { #orb.busy { animation:none; border-style:solid; } }
+  #log { flex:1; overflow-y:auto; overflow-wrap:anywhere; }
+  #log p { margin:0 0 10px; }
+  #log .you { color:var(--cyan); text-align:right; }
+  #log a { color:var(--cyan); }
+  .row { display:flex; gap:8px; }
+  #text { flex:1; min-width:0; }
+</style>
+</head>
+<body>
+<button id="orb" aria-label="Tap to talk">JARVIS</button>
+<div id="log" aria-live="polite"><p>Tap the circle and talk, or type below.</p></div>
+<div class="row">
+  <input id="text" placeholder="Type a message" aria-label="Message">
+  <button id="send">Send</button>
+  <button id="key">Key</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+const history = [];
+
+function show(text, who, link) {
+  const p = document.createElement("p");
+  p.className = who || "";
+  p.textContent = text;
+  if (link) {
+    const a = document.createElement("a");
+    a.href = link; a.target = "_blank"; a.rel = "noopener"; a.textContent = " Open";
+    p.append(a);
+  }
+  $("log").append(p);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function say(text, link) {
+  show(text, "", link);
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const voice = new SpeechSynthesisUtterance(text);
+  voice.lang = "en-GB";
+  speechSynthesis.speak(voice);
+}
+
+function askKey() {
+  const key = prompt("Paste your free Groq API key (console.groq.com):", "");
+  if (key) store.set("groqKey", key.trim());
+}
+
+function local(words) {
+  let m;
+  if ((m = words.match(/^open (youtube|facebook|google|tiktok|github|foodpanda)$/)))
+    return ["Tap to open " + m[1] + ", Sir.", "https://" + (m[1] === "foodpanda" ? "www.foodpanda.ph" : m[1] + ".com")];
+  if ((m = words.match(/^(?:search youtube for|play) (.+?)(?: on youtube)?$/)))
+    return ["Here is " + m[1] + ", Sir.", "https://www.youtube.com/results?search_query=" + encodeURIComponent(m[1])];
+  if (words === "what time is it") return ["It's " + new Date().toLocaleTimeString() + ", Sir."];
+  return null;
+}
+
+async function handle(command) {
+  command = command.trim();
+  if (!command) return;
+  show(command, "you");
+  const quick = local(command.toLowerCase().replace(/[.?!]+$/, ""));
+  if (quick) return say(...quick);
+  if (!store.get("groqKey")) askKey();
+  if (!store.get("groqKey")) return say("I need a Groq key first, Sir.");
+  $("orb").classList.add("busy");
+  history.push({ role: "user", content: command });
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + store.get("groqKey"), "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-20b", reasoning_effort: "low",
+        messages: [{ role: "system", content: "You are Jarvis, a witty assistant in a phone web app. Call the user Sir. Answer in one or two plain sentences. You cannot control the phone or browse the web." },
+                   ...history.slice(-10)]
+      })
+    });
+    if (!response.ok) throw new Error(response.status);
+    const answer = (await response.json()).choices[0].message.content;
+    history.push({ role: "assistant", content: answer });
+    say(answer);
+  } catch (error) {
+    history.pop();
+    say(error.message === "401" ? "That key was rejected, Sir. Tap Key to change it."
+      : error.message === "429" ? "I've hit the usage limit, Sir. Try again shortly."
+      : "I couldn't reach the AI, Sir. Check your internet.");
+  } finally {
+    $("orb").classList.remove("busy");
+  }
+}
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+$("orb").onclick = () => {
+  if (!Recognition) return say("Voice input isn't supported in this browser. Please type instead.");
+  window.speechSynthesis?.cancel();
+  const ear = new Recognition();
+  ear.lang = "en-PH";
+  ear.onstart = () => $("orb").classList.add("busy");
+  ear.onresult = e => handle(e.results[0][0].transcript);
+  ear.onerror = () => show("I didn't catch that. Allow the microphone and try again.");
+  ear.onend = () => $("orb").classList.remove("busy");
+  try { ear.start(); } catch {}
+};
+const send = () => { handle($("text").value); $("text").value = ""; };
+$("send").onclick = send;
+$("text").onkeydown = e => { if (e.key === "Enter") send(); };
+$("key").onclick = askKey;
+navigator.serviceWorker?.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
